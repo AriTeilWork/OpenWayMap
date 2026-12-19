@@ -1,0 +1,77 @@
+name: openwaymap
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: openwaymap
+      POSTGRES_USER: openwaymap
+      POSTGRES_PASSWORD: &db-password ${OWM_DB_PASSWORD:-openwaymap-local}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q '^PONG'"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  ingestor-router:
+    build: ./ingestor-router
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/openwaymap
+      SPRING_DATASOURCE_USERNAME: openwaymap
+      SPRING_DATASOURCE_PASSWORD: *db-password
+      SPRING_DATA_REDIS_HOST: redis
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+  api-ai:
+    build: ./api-ai
+    environment:
+      INGESTOR_ROUTER_URL: http://ingestor-router:8080
+    depends_on:
+      - ingestor-router
+    ports:
+      - "127.0.0.1:${OWM_API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  web:
+    build: ./web
+    depends_on:
+      - api-ai
+    ports:
+      - "127.0.0.1:${OWM_WEB_PORT:-5173}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres-data:

@@ -1,0 +1,1 @@
+"""OpenWayMap API."""
